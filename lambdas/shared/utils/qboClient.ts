@@ -1,6 +1,7 @@
 import { DynamoDBDocumentClient, GetCommand, PutCommand } from '@aws-sdk/lib-dynamodb'
 import { getClientSecret } from './getClientSecret'
 import { logger } from './logger'
+import { getQboBaseUrl } from './qboBaseUrl'
 import { QboAuthExpiredError } from './qboAuthExpiredError'
 
 const INTUIT_TOKEN_URL = 'https://oauth.platform.intuit.com/oauth2/v1/tokens/bearer'
@@ -138,7 +139,7 @@ export const qboFetch = async (
   path: string,
   options: QboFetchOptions = {},
 ) => {
-  const baseUrl = `${process.env.QBO_BASE_URL || 'https://sandbox-quickbooks.api.intuit.com/v3/company'}/${realmId}`
+  const baseUrl = `${getQboBaseUrl()}/${realmId}`
   const url = `${baseUrl}${path}`
 
   const headers: Record<string, string> = {

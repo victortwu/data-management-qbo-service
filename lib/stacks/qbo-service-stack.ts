@@ -89,7 +89,7 @@ export class QboServiceStack extends cdk.Stack {
       INTUIT_CLIENT_SECRET_ARN: intuitClientSecret.secretArn,
       QBO_REDIRECT_URI: qboRedirectUri,
       REALM_ID: realmId,
-      QBO_BASE_URL: stage.qboBaseUrl || 'https://sandbox-quickbooks.api.intuit.com/v3/company',
+      QBO_BASE_URL: stage.qboBaseUrl,
     }
 
     // Shared Lambda props

@@ -42,6 +42,7 @@ const loadHandler = async (lambda: 'accounts' | 'vendors') => {
   jest.resetModules()
   process.env.TOKEN_TABLE = 'tokens'
   process.env.REALM_ID = 'realm'
+  process.env.QBO_BASE_URL = 'https://qbo.test/v3/company'
   return (await import(`../../lambdas/${lambda}/index`)).handler
 }
 

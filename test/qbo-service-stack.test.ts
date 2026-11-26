@@ -1,12 +1,18 @@
 import * as cdk from 'aws-cdk-lib'
 import { Template, Match } from 'aws-cdk-lib/assertions'
 import { QboServiceStack } from '../lib/stacks/qbo-service-stack'
+import { createStacks } from '../lib/create-stacks'
+import { QBO_PRODUCTION_BASE_URL, QBO_SANDBOX_BASE_URL, StageConfig, stages } from '../config'
 
-const createStack = () => {
+const stageByName = (name: string): StageConfig => {
+  const stage = stages.find((s) => s.stageName === name)
+  if (!stage) throw new Error(`Stage ${name} not found in config.ts`)
+  return stage
+}
+
+const createStack = (stage: StageConfig = stageByName('Beta')) => {
   const app = new cdk.App()
-  const stack = new QboServiceStack(app, 'TestStack', {
-    stage: { stageName: 'Beta' },
-  })
+  const stack = new QboServiceStack(app, 'TestStack', { stage })
   return Template.fromStack(stack)
 }
 
@@ -153,5 +159,42 @@ describe('QboServiceStack', () => {
         ]),
       },
     })
+  })
+})
+
+describe('QboServiceStack stage config', () => {
+  const lambdaEnv = (template: Template) =>
+    Object.values(template.findResources('AWS::Lambda::Function')).map(
+      (r) => r.Properties.Environment?.Variables ?? {},
+    )
+
+  test('Beta targets the QBO sandbox', () => {
+    const envs = lambdaEnv(createStack(stageByName('Beta')))
+    expect(envs).toHaveLength(5)
+    envs.forEach((v) => expect(v.QBO_BASE_URL).toBe(QBO_SANDBOX_BASE_URL))
+  })
+
+  test('Prod targets the QBO production API, never the sandbox', () => {
+    const envs = lambdaEnv(createStack(stageByName('Prod')))
+    expect(envs).toHaveLength(5)
+    envs.forEach((v) => {
+      expect(v.QBO_BASE_URL).toBe(QBO_PRODUCTION_BASE_URL)
+      expect(v.QBO_BASE_URL).not.toContain('sandbox')
+    })
+  })
+
+  test('Prod uses stage-scoped names and SSM paths', () => {
+    const template = createStack(stageByName('Prod'))
+    template.hasResourceProperties('AWS::Lambda::Function', {
+      FunctionName: 'Prod-DataMgmt-QboAccounts',
+    })
+    template.hasResourceProperties('AWS::SSM::Parameter', { Name: '/Prod/datamgmt-qbo/api-url' })
+  })
+
+  test('createStacks deploys Prod to the Prod account and region', () => {
+    const stacks = createStacks(new cdk.App(), stages)
+    const prod = stacks.find((s) => s.stackName === 'Prod-DataMgmtQboServiceStack')
+    expect(prod?.account).toBe('639914975031')
+    expect(prod?.region).toBe('us-west-2')
   })
 })

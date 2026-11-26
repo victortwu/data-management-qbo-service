@@ -11,6 +11,17 @@ const queryOf = (call: unknown[]) =>
   decodeURIComponent(new URL(call[0] as string).searchParams.get('query')!)
 
 describe('queryAll', () => {
+  const originalBaseUrl = process.env.QBO_BASE_URL
+
+  beforeAll(() => {
+    process.env.QBO_BASE_URL = 'https://qbo.test/v3/company'
+  })
+
+  afterAll(() => {
+    if (originalBaseUrl === undefined) delete process.env.QBO_BASE_URL
+    else process.env.QBO_BASE_URL = originalBaseUrl
+  })
+
   test('pages until a short page: 2 full pages + partial = all rows', async () => {
     global.fetch = jest
       .fn()

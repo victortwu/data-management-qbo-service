@@ -51,6 +51,32 @@ aws ssm put-parameter --name "/Beta/datamgmt-qbo/intuit-client-secret-arn" \
 # These must already exist from DataMgmt core deployment:
 # /Beta/datamgmt/user-pool-id
 # /Beta/datamgmt/user-pool-client-id
+# /Beta/datamgmt/machine-client-id
+```
+
+### Prod
+
+Same parameters under `/Prod/datamgmt-qbo/*`, written to the Prod account
+(`639914975031`, `us-west-2`) with the `datamgmt-prod` profile. Use the
+**production** Intuit app credentials and the production company's realm ID.
+
+```bash
+P="--profile datamgmt-prod --region us-west-2"
+aws ssm put-parameter $P --name "/Prod/datamgmt-qbo/intuit-client-id" --value "YOUR_PROD_CLIENT_ID" --type String
+aws ssm put-parameter $P --name "/Prod/datamgmt-qbo/redirect-uri" --value "https://YOUR_PROD_API_URL/auth/callback" --type String
+aws ssm put-parameter $P --name "/Prod/datamgmt-qbo/realm-id" --value "YOUR_PROD_REALM_ID" --type String
+
+aws secretsmanager create-secret $P \
+  --name "Prod/datamgmt-qbo/intuit-client-secret" \
+  --secret-string "YOUR_PROD_CLIENT_SECRET"
+aws ssm put-parameter $P --name "/Prod/datamgmt-qbo/intuit-client-secret-arn" \
+  --value "$(aws secretsmanager describe-secret $P --secret-id 'Prod/datamgmt-qbo/intuit-client-secret' --query ARN --output text)" \
+  --type String
+
+# Must already exist from DataMgmt core deployment:
+# /Prod/datamgmt/user-pool-id
+# /Prod/datamgmt/user-pool-client-id
+# /Prod/datamgmt/machine-client-id
 ```
 
 ## Deploy
@@ -58,6 +84,7 @@ aws ssm put-parameter --name "/Beta/datamgmt-qbo/intuit-client-secret-arn" \
 ```bash
 npm install
 npx cdk deploy Beta-DataMgmtQboServiceStack
+AWS_PROFILE=datamgmt-prod npx cdk deploy Prod-DataMgmtQboServiceStack
 ```
 
 ## Test

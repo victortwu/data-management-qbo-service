@@ -1,5 +1,6 @@
 import { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb'
 import { getValidAccessToken } from '../../shared/utils/qboClient'
+import { getQboBaseUrl } from '../../shared/utils/qboBaseUrl'
 import { respond } from '../../shared/utils/respond'
 import { TOKEN_TABLE } from '../constants'
 import { QBO_MINOR_VERSION } from '../../shared/constants/qbo'
@@ -88,7 +89,7 @@ export const handleAttachFile = async (
   const multipartBody = Buffer.concat(parts)
 
   // Call QBO Attachable upload endpoint directly (not via qboFetch due to special content type)
-  const baseUrl = `${process.env.QBO_BASE_URL || 'https://sandbox-quickbooks.api.intuit.com/v3/company'}/${REALM_ID}`
+  const baseUrl = `${getQboBaseUrl()}/${REALM_ID}`
   const url = `${baseUrl}/upload?minorversion=${QBO_MINOR_VERSION}`
 
   const response = await fetch(url, {

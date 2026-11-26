@@ -37,6 +37,7 @@ const event = (method: string, path: string, extra: Record<string, unknown> = {}
 describe('QBO 401 -> HTTP 401 QBO_AUTH_EXPIRED', () => {
   beforeEach(() => {
     jest.resetModules()
+    process.env.QBO_BASE_URL = 'https://qbo.test/v3/company'
     jest.spyOn(console, 'error').mockImplementation(() => undefined)
     process.env.TOKEN_TABLE = 'tokens'
     process.env.REALM_ID = 'realm'
