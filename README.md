@@ -1,6 +1,11 @@
 # DataMgmt QBO Service
 
-Generic QuickBooks Online API wrapper service. Provides authenticated access to QBO Purchase and Vendor APIs with automatic OAuth token management. Designed to be reusable by any consumer — expense processors, MCP servers, CLI tools.
+## Documentation
+
+- Site: https://victortwu.github.io/data-management-qbo-service/
+- API reference: https://victortwu.github.io/data-management-qbo-service/api.html
+
+Generic QuickBooks Online API wrapper service. Provides authenticated access to QBO Purchase and Vendor APIs with automatic OAuth token management. Designed to be reusable by any consumer — bookkeeping automations, MCP servers, CLI tools.
 
 ## Architecture
 
@@ -49,7 +54,7 @@ aws ssm put-parameter --name "/Beta/datamgmt-qbo/intuit-client-secret-arn" \
 ### Prod
 
 Same parameters under `/Prod/datamgmt-qbo/*`, written to the Prod account
-(`639914975031`, `us-west-2`) with the `datamgmt-prod` profile. Use the
+(`<PROD_ACCOUNT_ID>`, `us-west-2`) with the `datamgmt-prod` profile. Use the
 **production** Intuit app credentials and the production company's realm ID.
 
 ```bash
