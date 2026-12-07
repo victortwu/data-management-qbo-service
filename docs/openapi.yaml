@@ -31,12 +31,13 @@ info:
     All JSON responses use `Content-Type: application/json`. A single QBO company (realm) is
     configured per stage; there is no tenant or realm parameter on any route.
   contact:
-    name: BDK Data Management
+    name: Parsely QBO Service
 servers:
-  - url: https://kkquz8lasa.execute-api.us-west-2.amazonaws.com
-    description: Prod
-  - url: https://wcuj7sb0z5.execute-api.us-west-2.amazonaws.com
-    description: Beta (API `Beta-DataMgmt-QboService`)
+  - url: https://{apiId}.execute-api.{region}.amazonaws.com
+    description: Your deployment (the API Gateway invoke URL output of your deployed stack)
+    variables:
+      apiId: { default: abc123defg }
+      region: { default: us-west-2 }
 security:
   - bearerAuth: []
 tags:
@@ -222,12 +223,12 @@ paths:
               txnDate: '2026-12-01'
               paymentType: CreditCard
               paymentAccountRef: { value: '41', name: Visa }
-              entityRef: { value: '58', name: Restaurant Depot }
+              entityRef: { value: '58', name: Acme Supplies }
               lines:
                 - amount: 123.45
                   accountRef: { value: '80', name: Cost of Goods Sold }
                   description: Produce
-              privateNote: Booked by expense processor
+              privateNote: Booked by an integration
       responses:
         '201':
           description: Created.
