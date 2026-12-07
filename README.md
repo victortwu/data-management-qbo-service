@@ -12,15 +12,7 @@ Generic QuickBooks Online API wrapper service. Provides authenticated access to 
 
 ## Endpoints
 
-| Method | Path | Auth | Description |
-|--------|------|------|-------------|
-| GET | /auth/connect | None | Redirects to Intuit OAuth consent screen |
-| GET | /auth/callback | None | Handles OAuth callback, stores tokens |
-| POST | /auth/refresh | JWT | Force token refresh |
-| POST | /purchases | JWT | Create a QBO Purchase |
-| GET | /purchases/{docNumber} | JWT | Get purchase by doc number |
-| GET | /vendors | JWT | List all active QBO vendors |
-| GET | /connection | JWT | Check OAuth connection health |
+The full API (routes, auth, request/response shapes, errors) is described in [docs/openapi.yaml](docs/openapi.yaml) (OpenAPI 3.1). Only `GET /auth/connect`, `GET /auth/callback` and `GET /auth/disconnect` are unauthenticated; every other route needs a Cognito JWT.
 
 ## Prerequisites
 

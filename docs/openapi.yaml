@@ -1,0 +1,758 @@
+openapi: 3.1.0
+info:
+  title: QBO Service API
+  version: 0.1.0
+  description: |
+    Generic QuickBooks Online (QBO) adapter. Wraps the QBO Purchase, Vendor and Account APIs and
+    manages the single stored Intuit OAuth token set (access token refreshed automatically when it
+    expires within 5 minutes).
+
+    This document describes exactly what the deployed handlers do. Source of truth:
+    `lib/stacks/qbo-service-stack.ts` (routes, authorizers) and `lambdas/*`.
+
+    ## Authentication
+
+    Every route requires a Cognito JWT (`Authorization: Bearer <token>`, audience = the user-pool
+    client or the machine client) EXCEPT the three Intuit browser routes, `GET /auth/connect`,
+    `GET /auth/callback` and `GET /auth/disconnect`, which carry `security: []`.
+    A request without a valid JWT is rejected by API Gateway before reaching a Lambda with
+    `401 {"message":"Unauthorized"}`.
+
+    ## Errors
+
+    - `401 QBO_AUTH_EXPIRED`: no stored tokens, Intuit rejected the refresh token (400/401), or QBO
+      answered 401. The fix is to reconnect QuickBooks (`GET /auth/connect` in a browser).
+    - `400`: request validation. Body is `{"error": "<message>"}`.
+    - `409`: duplicate on create (purchase DocNumber or vendor DisplayName). Body carries `existing`.
+    - `500`: any other failure (including non-401 QBO errors). Body is `{"error": "<message>"}`;
+      for QBO errors the message embeds `(intuit_tid: ...)` as text, there is no separate field.
+    - Attachment upload failures are `401` or `502` with `error`, `detail` and `intuitTid`.
+
+    All JSON responses use `Content-Type: application/json`. A single QBO company (realm) is
+    configured per stage; there is no tenant or realm parameter on any route.
+  contact:
+    name: BDK Data Management
+servers:
+  - url: https://kkquz8lasa.execute-api.us-west-2.amazonaws.com
+    description: Prod
+  - url: https://wcuj7sb0z5.execute-api.us-west-2.amazonaws.com
+    description: Beta (API `Beta-DataMgmt-QboService`)
+security:
+  - bearerAuth: []
+tags:
+  - name: Auth
+    description: Intuit OAuth connection management
+  - name: Connection
+  - name: Purchases
+  - name: Vendors
+  - name: Accounts
+paths:
+  /auth/connect:
+    get:
+      tags: [Auth]
+      operationId: connectQuickBooks
+      summary: Start the Intuit OAuth flow
+      description: |
+        Open in a browser. Stores a one-time CSRF `state` (valid 10 minutes) and answers
+        `302` to the Intuit consent URL (`https://appcenter.intuit.com/connect/oauth2`, scope
+        `com.intuit.quickbooks.accounting`). Unauthenticated.
+      security: []
+      responses:
+        '302':
+          description: Redirect to Intuit.
+          headers:
+            Location:
+              description: Intuit authorization URL including client_id, redirect_uri, state.
+              schema:
+                type: string
+                format: uri
+  /auth/callback:
+    get:
+      tags: [Auth]
+      operationId: oauthCallback
+      summary: Intuit OAuth redirect target
+      description: |
+        Registered as the Intuit redirect URI. Validates `state` (must exist and is deleted on use),
+        exchanges `code` for tokens and stores them (realm = `realmId` query value, else the
+        configured realm). Unauthenticated.
+
+        The handler answers `302` to the configured redirect URI (`QBO_REDIRECT_URI`, which is this
+        same callback URL) with a `status` query parameter. That follow-up browser request has no
+        `code`, so it receives `400 Missing authorization code`. This second hit is harmless: the
+        tokens were already stored by the first one.
+
+        Redirect `Location` is `<redirect-uri>?status=success`, or `?status=error` when the token
+        exchange fails, or `?status=error&reason=missing_state` / `reason=invalid_state`.
+        The code check runs first, so a request without `code` is always `400`.
+      security: []
+      parameters:
+        - name: code
+          in: query
+          schema:
+            type: string
+          description: Authorization code from Intuit. Required in practice.
+        - name: state
+          in: query
+          schema:
+            type: string
+          description: CSRF state issued by `/auth/connect`.
+        - name: realmId
+          in: query
+          schema:
+            type: string
+          description: QBO company id supplied by Intuit.
+      responses:
+        '302':
+          description: Redirect with the outcome in the `status` query parameter.
+          headers:
+            Location:
+              schema:
+                type: string
+        '400':
+          description: No `code` query parameter ("Missing authorization code").
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SimpleError'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /auth/disconnect:
+    get:
+      tags: [Auth]
+      operationId: acknowledgeDisconnect
+      summary: Intuit Disconnect URL (acknowledge only)
+      description: |
+        Intuit's registered Disconnect URL. Unauthenticated, so it NEVER mutates state: it only
+        answers `200 {"message":"Disconnect acknowledged"}`. Stored tokens are not deleted.
+      security: []
+      responses:
+        '200':
+          description: Acknowledged.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Message'
+    post:
+      tags: [Auth]
+      operationId: disconnectQuickBooks
+      summary: Delete the stored tokens
+      description: Deletes the stored OAuth token item. Idempotent. Does not revoke tokens at Intuit.
+      responses:
+        '200':
+          description: Tokens deleted (or none existed).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Message'
+              example:
+                message: App disconnected successfully
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /auth/refresh:
+    post:
+      tags: [Auth]
+      operationId: refreshToken
+      summary: Ensure a valid access token
+      description: |
+        Despite the name this is not a forced refresh: it calls the same logic as every other
+        request, which refreshes when the stored access token is expired or expires within 5
+        minutes, and otherwise returns success without calling Intuit. `hasValidToken` is always `true` on 200.
+      responses:
+        '200':
+          description: A valid access token is available.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [message, hasValidToken]
+                properties:
+                  message:
+                    type: string
+                    example: Token refreshed successfully
+                  hasValidToken:
+                    type: boolean
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /connection:
+    get:
+      tags: [Connection]
+      operationId: getConnectionStatus
+      summary: OAuth connection health
+      description: |
+        Reads the stored token item only (no call to Intuit). `status` is `expired` when the
+        refresh token has expired, `expiring_soon` when it expires within 24 hours or the access
+        token is already past its expiry, otherwise `active`; `not_connected` when nothing is stored.
+      responses:
+        '200':
+          description: Connection status.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ConnectionStatus'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /purchases:
+    post:
+      tags: [Purchases]
+      operationId: createPurchase
+      summary: Create a QBO Purchase
+      description: |
+        Creates an expense Purchase with `AccountBasedExpenseLineDetail` lines. Idempotency guard by
+        `docNumber`: if a Purchase with that DocNumber already exists in QBO nothing is created and
+        the response is `409` with the existing purchase under `existing` (it is NOT a 200/201 with
+        the existing purchase). Callers wanting idempotence should treat 409 as "already booked".
+        `paymentType` is passed to QBO unvalidated (QBO accepts `Cash`, `Check` and `CreditCard`);
+        QBO errors surface as `500`. Only the top-level required fields are validated (`400`).
+        Currently a line missing `accountRef`, or a `paymentAccountRef`/`entityRef` present without
+        `value`, fails with a `500` (TypeError), not a `400`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreatePurchaseRequest'
+            example:
+              docNumber: INV-1001
+              txnDate: '2026-12-01'
+              paymentType: CreditCard
+              paymentAccountRef: { value: '41', name: Visa }
+              entityRef: { value: '58', name: Restaurant Depot }
+              lines:
+                - amount: 123.45
+                  accountRef: { value: '80', name: Cost of Goods Sold }
+                  description: Produce
+              privateNote: Booked by expense processor
+      responses:
+        '201':
+          description: Created.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PurchaseSummary'
+        '400':
+          description: Body missing, invalid JSON, or a required field missing/empty (including empty `lines`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SimpleError'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '409':
+          description: A Purchase with this DocNumber already exists.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [error, existing]
+                properties:
+                  error:
+                    type: string
+                    example: Duplicate purchase
+                  existing:
+                    $ref: '#/components/schemas/PurchaseSummary'
+        '500':
+          $ref: '#/components/responses/InternalError'
+    get:
+      tags: [Purchases]
+      operationId: listPurchasesByVendor
+      summary: Recent purchases for a vendor
+      description: |
+        QBO cannot filter Purchase by EntityRef, so the handler fetches the 100 most recently
+        updated Purchases (all vendors) and filters by vendor client-side, returning at most 5.
+        A vendor whose purchases are all older than the latest 100 returns an empty list.
+        Only `AccountBasedExpenseLineDetail` lines are returned. Without `vendor` the response is 400.
+      parameters:
+        - name: vendor
+          in: query
+          required: true
+          schema:
+            type: string
+          description: QBO vendor Id (matched against the purchase `EntityRef.value`).
+      responses:
+        '200':
+          description: Up to 5 matching purchases.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [purchases, count]
+                properties:
+                  purchases:
+                    type: array
+                    maxItems: 5
+                    items:
+                      $ref: '#/components/schemas/PurchaseHistoryItem'
+                  count:
+                    type: integer
+        '400':
+          description: '`vendor` query parameter missing.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SimpleError'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /purchases/{docNumber}:
+    get:
+      tags: [Purchases]
+      operationId: getPurchaseByDocNumber
+      summary: Get a purchase by DocNumber
+      description: Returns the first QBO Purchase whose DocNumber matches exactly.
+      parameters:
+        - name: docNumber
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: The purchase.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Purchase'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          description: No purchase with that DocNumber.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SimpleError'
+              example:
+                error: Purchase with DocNumber 'INV-1001' not found
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /purchases/{purchaseId}/attachments:
+    post:
+      tags: [Purchases]
+      operationId: attachFileToPurchase
+      summary: Attach a file to a purchase
+      description: |
+        The file is sent as base64 inside a JSON body. The service decodes it and uploads it to QBO
+        as `multipart/form-data` (`file_metadata_0` with an AttachableRef to the Purchase, and
+        `file_content_0`). Not idempotent: each call creates another Attachable.
+        Upload failures are `401` (QBO answered 401; note this body has NO `code`) or `502`.
+      parameters:
+        - name: purchaseId
+          in: path
+          required: true
+          schema:
+            type: string
+          description: QBO Purchase Id (the `id` returned by createPurchase, not the DocNumber).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [fileName, contentType, content]
+              properties:
+                fileName:
+                  type: string
+                  example: invoice.pdf
+                contentType:
+                  type: string
+                  example: application/pdf
+                content:
+                  type: string
+                  contentEncoding: base64
+                  description: Base64-encoded file bytes.
+      responses:
+        '201':
+          description: Attached.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [purchaseId, fileName]
+                properties:
+                  attachableId:
+                    type: string
+                    description: QBO Attachable Id (key absent if QBO did not return one).
+                  purchaseId:
+                    type: string
+                  fileName:
+                    type: string
+        '400':
+          description: Body missing, invalid JSON, or fileName/contentType/content missing.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SimpleError'
+        '401':
+          description: |
+            No stored tokens / refresh rejected (QBO_AUTH_EXPIRED shape), or QBO rejected the
+            upload with 401 (`UploadError` shape), or API Gateway JWT rejection.
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: '#/components/schemas/QboAuthExpiredError'
+                  - $ref: '#/components/schemas/UploadError'
+                  - $ref: '#/components/schemas/GatewayError'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '502':
+          description: QBO rejected the upload with a non-401 status.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UploadError'
+  /vendors:
+    get:
+      tags: [Vendors]
+      operationId: listVendors
+      summary: List active vendors
+      description: |
+        All active QBO vendors, ordered by Id. The handler pages QBO internally (1000 rows per
+        page) until exhausted, so there are no paging parameters and the result is complete.
+      responses:
+        '200':
+          description: Vendors.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [vendors, count]
+                properties:
+                  vendors:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Vendor'
+                  count:
+                    type: integer
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '500':
+          $ref: '#/components/responses/InternalError'
+    post:
+      tags: [Vendors]
+      operationId: createVendor
+      summary: Create a vendor
+      description: |
+        Creates a vendor. Guards by exact `DisplayName` (exact DisplayName match in QBO's
+        default query scope: active vendors unless QBO says otherwise; not verified): if one exists nothing is created and the response is `409` with `existing`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [displayName]
+              properties:
+                displayName:
+                  type: string
+                companyName:
+                  type: string
+                email:
+                  type: string
+                phone:
+                  type: string
+      responses:
+        '201':
+          description: Created.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Vendor'
+        '400':
+          description: Body missing, invalid JSON, or `displayName` missing.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SimpleError'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '409':
+          description: A vendor with this DisplayName already exists.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [error, existing]
+                properties:
+                  error:
+                    type: string
+                    example: Vendor already exists
+                  existing:
+                    $ref: '#/components/schemas/Vendor'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /accounts:
+    get:
+      tags: [Accounts]
+      operationId: listAccounts
+      summary: List expense accounts
+      description: |
+        Active accounts of type `Expense`, `Cost of Goods Sold` or `Other Expense`. Pages QBO
+        internally (1000 rows per page) until exhausted; no paging parameters. Sorted by
+        `fullyQualifiedName` (locale compare).
+      responses:
+        '200':
+          description: Accounts.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [accounts, count]
+                properties:
+                  accounts:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Account'
+                  count:
+                    type: integer
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '500':
+          $ref: '#/components/responses/InternalError'
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: Cognito access/ID token from the shared user pool (user or machine client).
+  responses:
+    Unauthorized:
+      description: |
+        `QBO_AUTH_EXPIRED` (reconnect QuickBooks) from the Lambda, or API Gateway's
+        `{"message":"Unauthorized"}` when the JWT is missing or invalid.
+      content:
+        application/json:
+          schema:
+            oneOf:
+              - $ref: '#/components/schemas/QboAuthExpiredError'
+              - $ref: '#/components/schemas/GatewayError'
+    InternalError:
+      description: |
+        Unhandled failure, including non-401 QBO API errors. `error` is the raw message; for QBO
+        errors it contains `(intuit_tid: ...)` and the QBO response text.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/SimpleError'
+  schemas:
+    SimpleError:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: string
+    QboAuthExpiredError:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message]
+          properties:
+            code:
+              type: string
+              const: QBO_AUTH_EXPIRED
+            message:
+              type: string
+              example: QuickBooks authorization expired. Reconnect QuickBooks and retry.
+        intuitTid:
+          type: string
+          description: Intuit transaction id, when Intuit answered.
+    UploadError:
+      type: object
+      required: [error, detail]
+      properties:
+        error:
+          type: string
+          example: 'QBO attachment upload failed: 400'
+        detail:
+          type: string
+          description: Raw QBO response text.
+        intuitTid:
+          type: string
+    GatewayError:
+      type: object
+      required: [message]
+      properties:
+        message:
+          type: string
+          example: Unauthorized
+    Error:
+      description: Any error body returned by this service.
+      anyOf:
+        - $ref: '#/components/schemas/SimpleError'
+        - $ref: '#/components/schemas/QboAuthExpiredError'
+        - $ref: '#/components/schemas/UploadError'
+        - $ref: '#/components/schemas/GatewayError'
+    Message:
+      type: object
+      required: [message]
+      properties:
+        message:
+          type: string
+    Ref:
+      type: object
+      required: [value]
+      properties:
+        value:
+          type: string
+          description: QBO entity Id.
+        name:
+          type: string
+    PurchaseLineRequest:
+      type: object
+      required: [amount, accountRef]
+      properties:
+        amount:
+          type: number
+        accountRef:
+          $ref: '#/components/schemas/Ref'
+        description:
+          type: string
+    CreatePurchaseRequest:
+      type: object
+      required: [docNumber, txnDate, paymentType, paymentAccountRef, entityRef, lines]
+      properties:
+        docNumber:
+          type: string
+          description: Idempotency key; becomes the QBO DocNumber.
+        txnDate:
+          type: string
+          format: date
+        paymentType:
+          type: string
+          description: |
+            Advisory: QBO accepts `Cash`, `Check` and `CreditCard`. Passed through unvalidated by
+            this service.
+        paymentAccountRef:
+          $ref: '#/components/schemas/Ref'
+          description: Bank or credit-card account the purchase is paid from.
+        entityRef:
+          $ref: '#/components/schemas/Ref'
+          description: Vendor.
+        lines:
+          type: array
+          minItems: 1
+          items:
+            $ref: '#/components/schemas/PurchaseLineRequest'
+        privateNote:
+          type: string
+    PurchaseSummary:
+      description: Response of createPurchase, and `existing` in its 409.
+      type: object
+      properties:
+        id:
+          type: string
+        docNumber:
+          type: string
+        txnDate:
+          type: string
+          format: date
+        totalAmt:
+          type: number
+        paymentType:
+          type: string
+          description: Present on 201 only; absent in the 409 `existing` object.
+    Purchase:
+      description: Response of getPurchaseByDocNumber. `entityRef` and `lines` are QBO's raw `EntityRef` and `Line` values.
+      type: object
+      properties:
+        id:
+          type: string
+        docNumber:
+          type: string
+        txnDate:
+          type: string
+          format: date
+        totalAmt:
+          type: number
+        paymentType:
+          type: string
+        entityRef:
+          type: object
+          additionalProperties: true
+          description: QBO ref, `{value, name}`.
+        lines:
+          type: array
+          items:
+            type: object
+            additionalProperties: true
+          description: QBO `Line` objects (Id, Amount, DetailType, Description, ...Detail).
+        privateNote:
+          type: string
+    PurchaseHistoryItem:
+      type: object
+      properties:
+        id:
+          type: string
+        docNumber:
+          type: string
+        txnDate:
+          type: string
+          format: date
+        totalAmt:
+          type: number
+        paymentType:
+          type: string
+        entityRef:
+          type: object
+          additionalProperties: true
+        lines:
+          type: array
+          items:
+            type: object
+            properties:
+              amount:
+                type: number
+              description:
+                type: string
+              accountRef:
+                type: object
+                additionalProperties: true
+    Vendor:
+      type: object
+      properties:
+        id:
+          type: string
+        displayName:
+          type: string
+        active:
+          type: boolean
+    Account:
+      type: object
+      required: [id, name, fullyQualifiedName, accountType]
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        fullyQualifiedName:
+          type: string
+          description: Falls back to `name` when QBO returns none.
+        accountType:
+          type: string
+          enum: [Expense, Cost of Goods Sold, Other Expense]
+    ConnectionStatus:
+      type: object
+      required: [connected, status]
+      properties:
+        connected:
+          type: boolean
+        realmId:
+          type: string
+        tokenExpiresAt:
+          type: string
+          format: date-time
+        refreshTokenExpiresAt:
+          type: string
+          format: date-time
+        status:
+          type: string
+          enum: [active, expiring_soon, expired, not_connected]
